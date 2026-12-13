@@ -12,9 +12,9 @@ __author__ = 'denishuang'
 
 
 class CompositeChoicesField(Field):
-    def __init__(self, choice_set={}, format_str=None, **kwargs):
-        self.choice_set = choice_set
-        self.widget = widgetutils.CompositeChoicesWidget(choice_set=choice_set, format_str=format_str)
+    def __init__(self, choice_set=None, format_str=None, **kwargs):
+        self.choice_set = dict(choice_set or {})
+        self.widget = widgetutils.CompositeChoicesWidget(choice_set=self.choice_set, format_str=format_str)
         kwargs.pop("max_length", None)
         super(CompositeChoicesField, self).__init__(**kwargs)
 
@@ -70,7 +70,7 @@ def boundField2json(field):
     for a in ["min_length", "max_length", "help_text", "label"]:
         if hasattr(ff, a) and getattr(ff, a):
             v = getattr(ff, a)
-            if not isinstance(v, (int, basestring)):
+            if not isinstance(v, (int, str)):
                 v = str(v)
             d[a] = v
     if hasattr(ff, 'choices'):

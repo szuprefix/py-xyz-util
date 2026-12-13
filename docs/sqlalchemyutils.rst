@@ -2,7 +2,7 @@ sqlalchemyutils：数据库连接、查询与写入
 =======================================
 
 模块路径：``xyz_util.sqlalchemyutils``，源码：``xyz_util/sqlalchemyutils.py``。
-本模块提供原生 SQL 执行、多数据库连接、表反射、Django 风格查询和 Flask 集成。
+本模块提供原生 SQL 执行、多数据库连接、表反射、Django 风格查询。
 查询结果通常为字典，批量结果为字典列表；日期、Decimal 等字段保留 Python 原始类型，
 不会自动转换为 JSON。
 
@@ -14,8 +14,6 @@ sqlalchemyutils：数据库连接、查询与写入
    pip install 'SQLAlchemy>=2,<3'
    # 使用 MySQL 时额外安装
    pip install pymysql
-   # 使用 FlaskDB 时额外安装
-   pip install Flask Flask-SQLAlchemy
 
 以下示例使用 SQLAlchemy 2.x API 和 Python 自带的 SQLite 驱动。
 
@@ -303,57 +301,6 @@ ModelOperations 辅助接口
 * ``model_name``、``column_names``、``model_field``：读取模型名称、列属性名和字段对象；
   model_field 找不到字段时返回 None。
 
-Flask 集成
-----------
-
-``FlaskDB`` 使用独立的配置规则，不读取 DatabaseManager 的 SQLALCHEMY_URI：
-
-.. code-block:: python
-
-   import os
-   from flask import Flask
-   from xyz_util.sqlalchemyutils import FlaskDB
-
-   # 实际部署时由环境提供；CONN 不包含 mysql+pymysql:// 前缀。
-   os.environ['CONN'] = 'user:password@127.0.0.1/app?charset=utf8mb4'
-   app = Flask(__name__)
-   database = FlaskDB(app)
-   rows = database.query('SELECT 1 AS value')
-
-``flask_db(app, env_name='CONN')`` 优先复用 app.extensions['sqlalchemy']，
-否则从指定环境变量读取连接信息，加上 ``mysql+pymysql://`` 前缀，
-设置 SQLALCHEMY_TRACK_MODIFICATIONS=False 并初始化 Flask-SQLAlchemy。
-FlaskDB(app) 内部调用该函数；ensure_context() 在需要时进入 app context。
-
-可用 ``DBS`` 环境变量按行声明额外绑定：
-
-.. code-block:: text
-
-   archive
-   analytics -> user:password@127.0.0.1/analytics?charset=utf8mb4
-
-裸库名通过替换主 URI 中的 ``/主库名?`` 生成新 URI，所以主 URI 需带查询参数；
-完整连接行使用 ``绑定名 -> 连接信息``。主库名本身也会成为绑定名。
-多个完整连接项与裸库名混用时，实现中的库名变量会变化；建议需要多个绑定时
-都使用完整连接行，并检查最终 SQLALCHEMY_BINDS 配置。
-
-FlaskDB 提供：
-
-* ``query(sql)``：返回字典列表。
-* ``execute(sql)``：执行并提交，返回 None。
-* ``reflect_model('table')`` / ``reflect_model('bind.table')``：反射为 ORM 模型；
-  点号前缀表示绑定名，表需要可映射的主键。
-* ``update_or_create(model, defaults=None, create_only=None, **lookup)``：
-  接受 ORM 模型或可反射的表名字符串，返回记录字典。
-
-FlaskDB 的 query / execute 不提供 params 参数；需要参数绑定时使用
-Flask-SQLAlchemy 的 session.execute(text(sql), params) 或 DatabaseManager。
-FlaskDB.update_or_create 查找第一条记录，create_only 为仅创建字段集合；
-更新路径会从传入的 defaults 字典移除这些字段，因此应传入字典副本，
-且指定 create_only 时同时提供 defaults 字典。
-它不提供 DatabaseManager.get_session 的自动异常回滚封装，
-失败后应按 Flask-SQLAlchemy 的会话生命周期处理 rollback。
-
 模块级辅助函数
 --------------
 
@@ -364,4 +311,3 @@ FlaskDB.update_or_create 查找第一条记录，create_only 为仅创建字段�
   gt、gte、lt、lte、ne、in；其他后缀也按相等处理。
   它与 ModelOperations.normalize_filter 的校验和操作符支持不同。
 * ``load_config()``：返回环境配置的 ``(主库 URI, 绑定字典)``。
-* ``ContextExists``：空上下文管理器，供 FlaskDB.ensure_context 复用已有应用上下文。

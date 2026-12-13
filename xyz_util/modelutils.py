@@ -1,9 +1,10 @@
 # -*- coding:utf-8 -*-
-from __future__ import unicode_literals, print_function
 
 import copy
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from django.db import connections
+from django.core.exceptions import FieldDoesNotExist, ValidationError
+from django.core.validators import validate_comma_separated_integer_list
 
 from django.contrib.contenttypes.fields import GenericForeignKey
 from django.contrib.contenttypes.models import ContentType
@@ -16,7 +17,6 @@ from django.forms.widgets import CheckboxSelectMultiple
 from django.db.models import Count, Model, DateTimeField, Expression, IntegerField, QuerySet, ForeignKey, ManyToManyField, OneToOneField
 
 import json, re
-from six import text_type, string_types
 
 from .datautils import auto_code
 
@@ -31,8 +31,8 @@ class JSONEncoder(DjangoJSONEncoder):
         if isinstance(o, Model):
             return o.pk
         if isinstance(o, QuerySet):
-            return [self.default(a) for a in o]
-        return super(JSONEncoder, self).default(o)
+            return [a.pk if isinstance(a, Model) else a for a in o]
+        return super().default(o)
 
 
 def jsonSpecialFormat(v):
@@ -52,32 +52,47 @@ def jsonSpecialFormat(v):
     return v
 
 
-def model2dict(model, fields=[], exclude=[]):
+def model2dict(model, fields=None, exclude=None):
     return dict([(attr, jsonSpecialFormat(getattr(model, attr)))
                  for attr in [f.name for f in model._meta.fields]
                  if not (fields and attr not in fields or exclude and attr in exclude)])
 
 
-def queryset2dictlist(qset, fields=[], exclude=[]):
+def queryset2dictlist(qset, fields=None, exclude=None):
     return [model2dict(m, fields, exclude) for m in qset]
 
 
-def queryset2dictdict(qset, fields=[], exclude=[]):
+def queryset2dictdict(qset, fields=None, exclude=None):
     return dict([(m.pk, model2dict(m, fields, exclude)) for m in qset])
 
 
-class TimeFieldMixin(object):
+class TimeFieldMixin(Model):
     create_time = DateTimeField("创建时间", auto_now_add=True)
     modify_time = DateTimeField("修改时间", auto_now=True)
 
+    class Meta:
+        abstract = True
 
-class CommaSeparatedIntegerField(djfields.CommaSeparatedIntegerField):
+
+class CommaSeparatedIntegerField(djfields.CharField):
+    default_validators = [validate_comma_separated_integer_list]
+
     def clean(self, value, model_instance):
+        if self.choices and isinstance(value, str) and ',' in value:
+            value = value.split(',')
         if self.choices and isinstance(value, (list, tuple)):
-            for v in value:
-                super(CommaSeparatedIntegerField, self).clean(v, model_instance)
-            return ",".join(value)
-        return super(CommaSeparatedIntegerField, self).clean(value, model_instance)
+            values = [str(v) for v in value]
+            choices = {str(key) for key, _ in self.flatchoices}
+            for v in values:
+                if v not in choices:
+                    raise ValidationError(self.error_messages['invalid_choice'],
+                                          code='invalid_choice', params={'value': v})
+            value = ','.join(values)
+            self.run_validators(value)
+            if not value and not self.blank:
+                raise ValidationError(self.error_messages['blank'], code='blank')
+            return value
+        return super().clean(value, model_instance)
 
     def formfield(self, **kwargs):
         defaults = {"choices_form_class": TypedMultipleChoiceField,
@@ -86,39 +101,45 @@ class CommaSeparatedIntegerField(djfields.CommaSeparatedIntegerField):
                     "empty_value": ""
                     }
         defaults.update(kwargs)
-        return super(CommaSeparatedIntegerField, self).formfield(**defaults)
+        return super().formfield(**defaults)
 
 
 class MutipleGetFieldDisplayModelMixin:
     def _get_FIELD_display(self, field):
         from django.utils.encoding import force_str
         value = getattr(self, field.attname)
-        print(value, type(value))
         if value:
             d = dict(field.flatchoices)
-            return ",".join([force_str(d.get(v, v), strings_only=True) for v in value.split(",")])
+            d = {str(key): label for key, label in d.items()}
+            return ",".join(force_str(d.get(v, v)) for v in value.split(","))
         else:
             return force_str(dict(field.flatchoices).get(value, value), strings_only=True)
 
 
 class CompositeChoicesField(djfields.CharField):
-    def __init__(self, verbose_name=None, choice_set={}, format_str=None, **kwargs):
-        self.choice_set = choice_set
+    def __init__(self, verbose_name=None, choice_set=None, format_str=None, **kwargs):
+        self.choice_set = dict(choice_set or {})
         self.format_str = format_str
-        super(CompositeChoicesField, self).__init__(verbose_name, **kwargs)
+        super().__init__(verbose_name, **kwargs)
+
+    def deconstruct(self):
+        name, path, args, kwargs = super().deconstruct()
+        kwargs.update(choice_set=self.choice_set, format_str=self.format_str)
+        return name, path, args, kwargs
 
     def to_python(self, value):
         if not value:
             return {}
-        elif isinstance(value, string_types):
+        elif isinstance(value, str):
             return json.loads(value)
         elif isinstance(value, (dict)):
             return value
+        raise ValidationError('值必须是 JSON 对象', code='invalid')
 
     def get_prep_value(self, value):
         return json.dumps(value)
 
-    def from_db_value(self, value, expression, connection, context):
+    def from_db_value(self, value, expression, connection, context=None):
         return self.to_python(value)
 
     def formfield(self, **kwargs):
@@ -129,7 +150,7 @@ class CompositeChoicesField(djfields.CharField):
                     "format_str": self.format_str,
                     }
         defaults.update(kwargs)
-        return super(CompositeChoicesField, self).formfield(**defaults)
+        return super().formfield(**defaults)
 
 
 class JSONField(djfields.Field):
@@ -151,7 +172,7 @@ class JSONField(djfields.Field):
         from .formutils import JsonField
         defaults = {'form_class': JsonField}
         defaults.update(kwargs)
-        return super(JSONField, self).formfield(**defaults)
+        return super().formfield(**defaults)
         # return formutils.JsonField(**kwargs)
 
     def value_to_string(self, obj):
@@ -167,7 +188,7 @@ class KeyValueJsonField(JSONField):
         from .formutils import KeyValueJsonField
         defaults = {'form_class': KeyValueJsonField}
         defaults.update(kwargs)
-        return super(JSONField, self).formfield(**defaults)
+        return super().formfield(**defaults)
 
 
 class WordSetField(djfields.Field):
@@ -180,7 +201,7 @@ class WordSetField(djfields.Field):
     def get_prep_value(self, value):
         return value and "\n".join(value) or ''
 
-    def from_db_value(self, value, expression, connection, context):
+    def from_db_value(self, value, expression, connection, context=None):
         if not value:
             return []
         return value.split("\n")
@@ -189,7 +210,7 @@ class WordSetField(djfields.Field):
         from .formutils import WordSetField
         defaults = {'form_class': WordSetField}
         defaults.update(kwargs)
-        return super(WordSetField, self).formfield(**defaults)
+        return super().formfield(**defaults)
 
     def value_to_string(self, obj):
         val = self.value_from_object(obj)
@@ -212,13 +233,13 @@ def move_relation(src_obj, dest_obj):
 
 
 def group_by(qset, group):
-    return list(qset.order_by(group).values_list(group, flat=True).annotate(Count("id")))
+    return list(qset.order_by(group).values_list(group, flat=True).annotate(Count("pk")))
 
 
 def multi_group_by(qset, group):
-    if isinstance(group, string_types):
-        group = group.split(",")
-    return list(qset.order_by(*group).values(*group).annotate(C=Count("id")))
+    if isinstance(group, str):
+        group = [field.strip() for field in group.split(",")]
+    return list(qset.order_by(*group).values(*group).annotate(C=Count("pk")))
 
 
 def count_by(qset, group, new_group=None, count_field='id', distinct=False, sort=None):
@@ -268,10 +289,9 @@ def get_related_fields(obj, field_name, start_position=0):
     def get_field(meta, f):
         try:
             return meta.get_field(f)
-        except:
+        except FieldDoesNotExist:
             gfk = get_generic_foreign_key(meta)
             if not gfk:
-                from django.core.exceptions import FieldDoesNotExist
                 raise FieldDoesNotExist("%s has no field named '%s'" % (meta.object_name, f))
             ps = f.split('_')
             ct = ContentType.objects.get(app_label=ps[0], model='_'.join(ps[1:]))
@@ -294,7 +314,7 @@ def get_related_field(obj, field_name):
 
 def get_related_field_verbose_name(obj, field_name, start_position=0):
     r = get_related_fields(obj, field_name, start_position=start_position)
-    return "".join([text_type(getattr(a, 'verbose_name', None) or a['content_type']) for a in r[start_position:]])
+    return "".join([str(getattr(a, 'verbose_name', None) or a['content_type']) for a in r[start_position:]])
 
 
 def get_object_accessor_value(record, accessor):
@@ -303,18 +323,18 @@ def get_object_accessor_value(record, accessor):
     from django.db import models
     if isinstance(penultimate, models.Model):
         try:
-            field = accessor.get_field(record)
+            field = penultimate._meta.get_field(remainder)
             display_fn = getattr(penultimate, 'get_%s_display' % remainder, None)
             if getattr(field, 'choices', ()) and display_fn:
                 return display_fn()
-        except models.FieldDoesNotExist:
+        except FieldDoesNotExist:
             pass
     from .datautils import A
     v = A(remainder).resolve(penultimate, quiet=True)
     if isinstance(v, Model):
-        return text_type(v)
+        return str(v)
     elif hasattr(v, 'update_or_create'):  # a Model Manager ?
-        return ";".join([text_type(o) for o in v.all()])
+        return ";".join([str(o) for o in v.all()])
     return v
 
 
@@ -359,11 +379,11 @@ class QuerysetDict(object):
         return default
 
 
-def translate_model_values(model, values, fields=[]):
+def translate_model_values(model, values, fields=None):
     from django.db.models.fields.reverse_related import ManyToManyRel
     if not values:
         return {}
-    fs = [f for f in model._meta.get_fields() if f.name in fields]
+    fs = [f for f in model._meta.get_fields() if f.name in (fields or ())]
     rs = {}
     for f in fs:
         vbn = f.related_model._meta.verbose_name if isinstance(f, ManyToManyRel) else f.verbose_name
@@ -382,43 +402,56 @@ def translate_model_values(model, values, fields=[]):
             m = choices_map_reverse(f.choices)
             v = m.get(v)
         if v is None and f.default != djfields.NOT_PROVIDED:
-            v = f.default
+            v = f.get_default()
         rs[f.name] = v
 
     return rs
 
 
 class CodeMixin(object):
-    def save(self, **kwargs):
+    def save(self, *args, **kwargs):
+        if kwargs.get('update_fields') is not None and not kwargs['update_fields']:
+            return super().save(*args, **kwargs)
         if not self.code:
             self.code = auto_code(self.name)
-        return super(CodeMixin, self).save(**kwargs)
+            if kwargs.get('update_fields') is not None:
+                kwargs['update_fields'] = set(kwargs['update_fields']) | {'code'}
+        return super().save(*args, **kwargs)
 
 
 class CharCorrelation(Expression):
     def __init__(self, expressions, output_field=None):
         if not output_field:
             output_field = IntegerField()
-        super(CharCorrelation, self).__init__(output_field=output_field)
+        super().__init__(output_field=output_field)
         if len(expressions) != 2:
             raise ValueError('expressions must have 2 elements')
-        from django.db.models import F
+        from django.db.models import Case, F, Value, When
         fn = expressions[0]
         if not isinstance(fn, F):
             raise ValueError('expressions first element must be instance of Field (F) ')
         self.expressions = expressions
+        self.expression = Value(0, output_field=output_field)
+        for character in sorted(set(expressions[1])):
+            self.expression += Case(
+                When(**{f'{fn.name}__contains': character}, then=Value(1)),
+                default=Value(0), output_field=output_field,
+            )
+
+    def get_source_expressions(self):
+        return [self.expression]
+
+    def set_source_expressions(self, expressions):
+        self.expression, = expressions
 
     def as_sql(self, compiler, connection):
-        exp = self.expressions
-        fn = exp[0].name
-        a = '+'.join(['(%s like "%%%%%s%%%%")' % (fn, c) for c in set(exp[1])])
-        return '(%s)' % a, []
+        return compiler.compile(self.expression)
 
 
 def get_relations(m1, m2):
-    if isinstance(m1, string_types):
+    if isinstance(m1, str):
         m1 = apps.get_model(m1)
-    if isinstance(m2, string_types):
+    if isinstance(m2, str):
         m2 = apps.get_model(m2)
     return [f for f in m1._meta.get_fields() if f.is_relation and f.related_model == m2]
 
@@ -430,7 +463,7 @@ def get_model_related_field(m1, m2):
 
 
 def distinct(qset, field_name):
-    return qset.values(field_name).order_by(field_name).annotate().values_list(field_name, flat=True)
+    return qset.order_by(field_name).values_list(field_name, flat=True).distinct()
 
 
 def get_field_verbose_name(f):
@@ -451,7 +484,7 @@ def get_model_verbose_name_map():
 
 
 def get_model_field_verbose_name_map(m):
-    if isinstance(m, string_types):
+    if isinstance(m, str):
         m = apps.get_model(m)
     r = {}
     for f in m._meta.get_fields():
@@ -459,7 +492,7 @@ def get_model_field_verbose_name_map(m):
     return r
 
 def get_generic_related_objects(src_object, target_model):
-    if isinstance(target_model, string_types):
+    if isinstance(target_model, str):
         target_model = apps.get_model(target_model)
     ct = ContentType.objects.get_for_model(src_object)
     gfk = get_generic_foreign_key(target_model._meta)
@@ -469,7 +502,7 @@ def get_generic_related_objects(src_object, target_model):
 def get_all_model_dependants():
     """
     获取所有模型及其依赖关系
-    返回：模型依赖字典，key 为模型，value 为被当前模型引用的模型列表
+    返回：{被引用模型: 引用它的模型列表}，不包含多对多中间表。
     """
     dependants = {}
     for model in apps.get_models():
@@ -478,14 +511,15 @@ def get_all_model_dependants():
     for model in apps.get_models():
         for field in model._meta.fields:
             if isinstance(field, (ForeignKey, ManyToManyField, OneToOneField)):
-                dependants[field.related_model].append(model)
+                if field.related_model in dependants:
+                    dependants[field.related_model].append(model)
 
     return dependants
 
 def build_dependency_graph():
     """
     构建模型的依赖图
-    返回：依赖图字典，key 为模型，value 为它依赖的模型列表
+    返回：{被引用模型: 引用它的模型集合}。
     """
     dependants = get_all_model_dependants()
     graph = {}
@@ -495,7 +529,6 @@ def build_dependency_graph():
 
     return graph
 
-from collections import deque
 
 def topological_sort(graph):
     """
@@ -532,18 +565,20 @@ def topological_sort(graph):
 
 class BaseTransfer():
 
-    def __init__(self, source_name, conn_config={}, not_create_models=[]):
+    def __init__(self, source_name, conn_config=None, not_create_models=None):
+        if source_name == 'default':
+            raise ValueError('源连接不能使用目标连接别名 default')
         self.source = source_name
         d = copy.deepcopy(connections['default'].settings_dict)
         d.pop('NAME', None)
-        d.update(conn_config)
+        d.update(conn_config or {})
         if 'NAME' not in d:
             d['NAME'] = source_name
         # from django.conf import settings
         # settings.DATABASES[source_name] = d
         connections.databases[source_name] = d
         self.model_pk_map = {}
-        self.not_create_models = not_create_models
+        self.not_create_models = set(not_create_models or ())
 
     def normalize_model(self, model):
         if isinstance(model, str):
@@ -557,6 +592,8 @@ class BaseTransfer():
         unique_together = model._meta.unique_together
         if unique_together:
             return unique_together[0]
+        if model._meta.total_unique_constraints:
+            return model._meta.total_unique_constraints[0].fields
         unique_fields = [(1 if f.null else 2, f.name) for f in model._meta.fields if f.unique and not f.primary_key]
         if unique_fields:
             unique_fields = sorted(unique_fields, reverse=True)
@@ -566,124 +603,13 @@ class BaseTransfer():
         if gf:
             if nf:
                 return [gf.ct_field, gf.fk_field, nf.name]
-        return [nf.name]
+        if nf:
+            return [nf.name]
+        raise ValueError(f'{model._meta.label} 没有可推断的查找字段，请显式指定 uks')
 
     def get_query_set_pair(self, model):
         return model.objects.using(self.source), model.objects.using('default')
 
-#
-# class Transfer(BaseTransfer):
-#
-#     def content_type_map(self, app, model):
-#         qs, qd = self.get_query_set_pair(self.normalize_model('contenttypes.ContentType'))
-#         #for qs.values_list()
-#
-#
-#     def map_difference(self, source_list, dest_list, by='common'):
-#         ms = {}
-#         md = {}
-#         for a in source_list:
-#             ms[tuple(a.values())[1:]] = a['id']
-#         for a in dest_list:
-#             md[tuple(a.values())[1:]] = a['id']
-#         if by == 'common':
-#             keys = ms.keys() & md.keys()
-#             return {ms[k]: md[k] for k in keys}
-#         elif by == 'missing':
-#             keys = ms.keys() - md.keys()
-#             return {ms[k]: None for k in keys}
-#
-#     def ensure_map(self, model, key_fields):
-#         model = self.normalize_model(model)
-#         qs, qd = self.get_query_set_pair(model)
-#         idm = self.map_difference(
-#             qs.values('id', *key_fields),
-#             qd.values('id', *key_fields),
-#             by='common'
-#         )
-#         mn = model._meta.label
-#         self.model_pk_map.setdefault(mn, {}).update(idm)
-#         return idm
-#
-#
-#     def trans(self, model, key_fields=None, do_action=False, filter=None):
-#         model = self.normalize_model(model)
-#         if not key_fields:
-#             key_fields = self.get_unique_keys(model)
-#             if not key_fields:
-#                 return
-#         self.ensure_map(model, key_fields)
-#
-#         qs, qd = self.get_query_set_pair(model)
-#         if filter:
-#             qs = qs.filter(filter)
-#         missing = self.map_difference(
-#             qs.values('id', *key_fields),
-#             qd.values('id', *key_fields),
-#             by='missing'
-#         )
-#
-#         if missing:
-#             print(f"  ➕ inserting {len(missing)} new rows into default...")
-#
-#             for sid in missing.keys():
-#                 src_obj = qs.get(id=sid)
-#                 data = {
-#                     f.attname: getattr(src_obj, f.attname)
-#                     for f in model._meta.fields
-#                     if not f.primary_key
-#                 }
-#                 data = self._replace_foreign_keys(model, data)
-#                 if do_action:
-#                     new_obj = model.objects.using('default').create(**data)
-#                     self.model_pk_map[model._meta.label][sid] = new_obj.id
-#                 else:
-#                     print(f'# insert: {data}\n')
-#
-#         for dm  in get_model_dependants(model):
-#             self.trans(dm, do_action=do_action)
-#
-#
-#     def insert_missing_records(self, model):
-#         model = self.normalize_model(model)
-#         src_qs, dst_qs = self.get_query_set_pair(model)
-#         existing_ids = set(self.model_pk_map.get(model._meta.label, {}).keys())
-#         for obj in src_qs.exclude(id__in=existing_ids):
-#             data = {f.name: getattr(obj, f.name) for f in model._meta.fields if not f.primary_key}
-#             # 替换外键引用
-#             for f in model._meta.fields:
-#                 if f.is_relation and getattr(obj, f.name):
-#                     ref_model = f.related_model._meta.label
-#                     ref_map = self.model_pk_map.get(ref_model, {})
-#                     if getattr(obj, f.name).id in ref_map:
-#                         data[f.name + "_id"] = ref_map[getattr(obj, f.name).id]
-#             new_obj = model.objects.using('default').create(**data)
-#             self.model_pk_map[model._meta.label][obj.id] = new_obj.id
-#
-#     def _replace_foreign_keys(self, model, obj_data):
-#         """将外键值替换成目标库ID"""
-#         for f in model._meta.fields:
-#             if isinstance(f, ForeignKey):
-#                 rel_model = f.remote_field.model
-#                 rel_label = rel_model._meta.label
-#                 rel_map = self.model_pk_map.get(rel_label)
-#                 if rel_map:
-#                     old_id = obj_data.get(f.attname)
-#                     if old_id in rel_map:
-#                         obj_data[f.attname] = rel_map[old_id]
-#         return obj_data
-#
-#     def verify_transfer(self, model):
-#         model = self.normalize_model(model)
-#         qs, qd = self.get_query_set_pair(model)
-#         mismatched = []
-#         for sk, tk in self.model_pk_map.get(model._meta.label, {}).items():
-#             s = qs.filter(pk=sk).values(*key_fields).first()
-#             d = qd.filter(pk=tk).values(*key_fields).first()
-#             if s != d:
-#                 mismatched.append((sk, tk))
-#         if mismatched:
-#             print(f"⚠️ {model._meta.label}: {len(mismatched)} mismatches")
 
 class TransferOneByOne(BaseTransfer):
 
@@ -698,7 +624,7 @@ class TransferOneByOne(BaseTransfer):
                 old_id = getattr(obj, f.attname)
                 new_id = rel_map.get(old_id)
                 print(f'{obj._meta.label} {obj.pk}, {f.attname}')
-                if new_id:
+                if new_id is not None:
                     d[f.attname] = rel_map[old_id]
                 else:
                     rel_obj = getattr(obj, f.name)
@@ -706,7 +632,7 @@ class TransferOneByOne(BaseTransfer):
         return d
 
     def replace_obj_generic_foreign_key(self, obj, d=None):
-        if not d:
+        if d is None:
             d = self.model2dict(obj)
         gf = get_generic_foreign_key(obj)
         if not gf:
@@ -745,10 +671,10 @@ class TransferOneByOne(BaseTransfer):
             if not f.auto_created
         }
 
-    def trans(self, model, cond={}, exclude={}, real=True):
+    def trans(self, model, cond=None, exclude=None, real=True):
         model = self.normalize_model(model)
         qs, qd = self.get_query_set_pair(model)
-        qset = qs.filter(**cond)
+        qset = qs.filter(**(cond or {}))
         if exclude:
             qset = qset.exclude(**exclude)
         if not real:
@@ -763,17 +689,16 @@ class TransferOneByOne(BaseTransfer):
             except Exception as e:
                 print('\n# error', e, i, a.pk, '\n')
 
-    def trans_relations(self, model, relations=[]):
+    def trans_relations(self, model, relations=None):
         model = self.normalize_model(model)
         mlabel = model._meta.label
         pks = self.model_pk_map[mlabel].keys()
-        for rel in relations:
+        for rel in relations or ():
             rel_model = self.normalize_model(rel)
             gf = get_generic_foreign_key(rel_model)
             if gf:
-                ps = mlabel.split('.')
                 cond = {
-                    f'{gf.ct_field}_id': ContentType.objects.using('source').get(app_label=ps[0],model=ps[1]).id,
+                    f'{gf.ct_field}_id': ContentType.objects.db_manager(self.source).get_for_model(model).pk,
                     f'{gf.fk_field}__in': pks
                 }
             else:

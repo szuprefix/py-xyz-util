@@ -9,8 +9,9 @@ from django.forms import widgets
 
 
 class CompositeChoicesWidget(widgets.MultiWidget):
-    def __init__(self, attrs=None, choice_set={}, format_str=None):
-        self.keynames = [name for name, choices in choice_set.items()]
+    def __init__(self, attrs=None, choice_set=None, format_str=None):
+        choice_set = choice_set or {}
+        self.keynames = list(choice_set)
         _widgets = [widgets.Select(attrs=attrs, choices=choice_set[name]) for name in self.keynames]
         self.format_str = format_str or "".join(["%s:%%(%s)s" % (name, name) for name in self.keynames])
         super(CompositeChoicesWidget, self).__init__(_widgets, attrs)
@@ -55,7 +56,7 @@ class JsonEditTextarea(widgets.Textarea):
 
     def render(self, name, value, attrs=None, renderer=None):
         value = self.format_value(value)
-        return super(JsonEditTextarea, self).render(name, value, attrs)
+        return super(JsonEditTextarea, self).render(name, value, attrs, renderer=renderer)
 
     def value_from_datadict(self, data, files, name):
         val = super(JsonEditTextarea, self).value_from_datadict(data, files, name)
@@ -76,14 +77,14 @@ class KeyValueTextarea(widgets.Textarea):
         d = str2dict(val)
         return d
 
-    def render(self, name, value, attrs=None):
+    def render(self, name, value, attrs=None, renderer=None):
         import json
         if value == None:
             d = {}
         else:
             d = value  # json.loads(value)
         value = "\n".join([u"%s:%s" % (k, v) for k, v in d.items()])
-        return super(KeyValueTextarea, self).render(name, value, attrs)
+        return super(KeyValueTextarea, self).render(name, value, attrs, renderer=renderer)
 
 
 class WordSetTextarea(widgets.Textarea):
@@ -94,9 +95,9 @@ class WordSetTextarea(widgets.Textarea):
             value = "\n".join(value)
         return value
 
-    def render(self, name, value, attrs=None):
+    def render(self, name, value, attrs=None, renderer=None):
         value = self.format_value(value)
-        return super(WordSetTextarea, self).render(name, value, attrs)
+        return super(WordSetTextarea, self).render(name, value, attrs, renderer=renderer)
 
     def value_from_datadict(self, data, files, name):
         val = super(WordSetTextarea, self).value_from_datadict(data, files, name)

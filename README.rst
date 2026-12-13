@@ -18,3 +18,4 @@ Python 常用工具集合，源码位于 ``xyz_util`` 目录。
 --------
 
 * `sqlalchemyutils：数据库连接、查询与写入 <docs/sqlalchemyutils.rst>`_
+* `modelutils：Django 模型、序列化与跨库迁移 <docs/modelutils.rst>`_
