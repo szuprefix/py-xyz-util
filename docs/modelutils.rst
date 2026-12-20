@@ -98,10 +98,20 @@ modelutils：Django 模型工具
 * ``CodeMixin``：code 为空时根据 name 自动生成编码；需定义这两个字段，放在 Model 之前继承。
 * ``JSONField``：文本存储 JSON；``SmallJSONField``：字符列存储，需设置 max_length；
   ``KeyValueJsonField``：使用键值编辑表单。
+* ``AutoJSONField(default=dict)``：Django 3.1 起按当前连接的
+  ``supports_json_field`` 选择存储方式。支持时使用 Django 的 JSONField，
+  可用 ``filter(metadata__status="active")`` 查询键值。SQLite 仍使用文本列，
+  并添加 JSON 有效性约束。不支持时或 Django 版本更早时使用文本存储，
+  仅依赖整列读写。使用 Django 内置 JSONField 时，保存 Python 的 None
+  会写入 SQL NULL，允许空值需设置 ``null=True``。
 * ``WordSetField``：以换行分隔存储字符串列表，不自动去重。
 * ``CompositeChoicesField(choice_set=..., format_str=..., max_length=...)``：复合选项字典存储为 JSON。
 * ``CommaSeparatedIntegerField(max_length=..., choices=...)``：逗号分隔整数，表单使用复选框。
 * ``MutipleGetFieldDisplayModelMixin``：将逗号分隔的选项值转换成标签；保留原有类名拼写。
+
+已有 ``JSONField`` 继续使用文本列。改用 ``AutoJSONField`` 前请检查存量数据能否
+转换为目标数据库的 JSON 类型，生成并检查迁移后再执行。数据库升级后若 JSON
+支持发生变化，也需核对实际列类型和约束，Django 不会仅因能力变化自动生成迁移。
 
 ``CharCorrelation([F('name'), text])`` 可用于 annotate，计算字段包含 text 中多少个
 不同字符；支持关联字段路径，匹配值使用参数绑定，空文本结果为 0。

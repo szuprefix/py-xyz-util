@@ -503,6 +503,9 @@ class ModelManager:
     def all(self) -> List[Dict]:
         return self.get_queryset().all()
 
+    def iterator(self, chunk_size: int = 1000) -> Iterator[Dict]:
+        return self.get_queryset().iterator(chunk_size)
+
     def first(self) -> Optional[Dict]:
         return self.get_queryset().first()
 
@@ -713,8 +716,29 @@ class QuerySet:
         return type(self)(**values)
 
     def __iter__(self) -> Iterator[Dict]:
-        """执行查询并迭代字典结果。"""
-        return iter(self.all())
+        """分批读取并逐条返回字典，不预先构造完整结果列表。"""
+        return self.iterator()
+
+    def iterator(self, chunk_size: int = 1000) -> Iterator[Dict]:
+        """惰性执行查询；提前结束时应关闭迭代器以释放游标和会话。"""
+        if isinstance(chunk_size, bool) or not isinstance(chunk_size, int) or chunk_size <= 0:
+            raise ValueError('chunk_size 必须是正整数')
+
+        def iterate():
+            statement = self._statement().execution_options(yield_per=chunk_size)
+            with self.operations.db_manager.get_session(self.bind_key) as session:
+                result = session.execute(statement)
+                try:
+                    if self._is_orm_model():
+                        for instance in result.scalars():
+                            yield self._serialize(instance)
+                    else:
+                        for row in result:
+                            yield self._result_dict(row)
+                finally:
+                    result.close()
+
+        return iterate()
 
     def __getitem__(self, key: Union[int, slice]) -> Union[Dict, 'QuerySet', List[Dict]]:
         """支持 Django 风格的索引和切片查询。"""

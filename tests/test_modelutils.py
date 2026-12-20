@@ -33,6 +33,7 @@ class Item(utils.CodeMixin, utils.TimeFieldMixin):
     code = models.CharField(max_length=100, blank=True)
     category = models.ForeignKey(Category, on_delete=models.CASCADE)
     metadata = utils.JSONField(default=dict, blank=True)
+    payload = utils.AutoJSONField(default=dict, null=True, blank=True)
     compact = utils.SmallJSONField(max_length=100, default=dict, blank=True)
     pairs = utils.KeyValueJsonField(default=dict, blank=True)
     words = utils.WordSetField(default=list, blank=True)
@@ -82,6 +83,33 @@ class ModelUtilsTests(unittest.TestCase):
         self.assertIsNotNone(item.create_time)
         self.assertIsNotNone(item.modify_time)
         self.assertEqual(Item.check(), [])
+
+    @unittest.skipUnless(connection.features.supports_json_field, 'requires JSON support')
+    def test_auto_json_native(self):
+        field = Item._meta.get_field('payload')
+        native = models.JSONField()
+        native.set_attributes_from_name('payload')
+        self.assertEqual(field.db_parameters(connection), native.db_parameters(connection))
+        item = self.create_item(payload={'owner': self.category, 'nested': {'n': 3}})
+        item.refresh_from_db()
+        self.assertEqual(item.payload['owner'], self.category.pk)
+        self.assertEqual(Item.objects.get(payload__nested__n=3).pk, item.pk)
+        self.assertEqual(Item.objects.values_list('payload__nested__n', flat=True).get(), 3)
+        self.assertIsInstance(field.clone(), utils.AutoJSONField)
+        self.assertIs(field.clone().encoder, utils.JSONEncoder)
+        self.assertEqual(type(field.formfield()), type(Item._meta.get_field('metadata').formfield()))
+
+    def test_auto_json_text_fallback(self):
+        field = Item._meta.get_field('payload')
+        with patch.object(connection.features, 'supports_json_field', False):
+            self.assertEqual(field.db_type(connection), models.TextField().db_type(connection))
+            self.assertIsNone(field.db_check(connection))
+            self.assertEqual(field.check(databases=['default']), [])
+            for value in [{'a': [1, False]}, 'text', None]:
+                item = self.create_item(payload=value)
+                item.refresh_from_db()
+                self.assertEqual(item.payload, value)
+                item.delete()
 
     def test_field_migration_round_trip(self):
         field = Item._meta.get_field('composite')

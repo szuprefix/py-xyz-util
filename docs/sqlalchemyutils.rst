@@ -213,7 +213,27 @@ OR 条件接口或任意 Django 查询语法。非法字段、操作符等会抛
 多条结果时抛出 ``sqlalchemy.exc.MultipleResultsFound``。
 普通查询的 limit / offset 也作用于 one / get。
 
-迭代 QuerySet 相当于执行 all()，会先载入所有结果。
+迭代 QuerySet 默认按 1000 条分批读取，逐条返回字典，不缓存完整结果。
+也可用 ``qs.iterator(chunk_size=2000)`` 或 ``table.objects.iterator(...)`` 指定批大小；
+chunk_size 必须是正整数。查询在首次读取时执行，过滤、排序、分页和数据库绑定仍然生效。
+all() 仍返回完整列表；list(qs) 也会收集全部结果。
+
+迭代期间占用数据库连接。若可能提前 break 或在处理记录时抛出异常，用 closing
+确保及时释放游标和会话：
+
+.. code-block:: python
+
+   from contextlib import closing
+
+   with closing(users.objects.order_by('id').iterator(chunk_size=500)) as rows:
+       for row in rows:
+           print(row)
+           if row['id'] >= 10:
+               break
+
+实际驱动是否支持服务器端游标取决于数据库；ORM 分批加载不兼容要求完整集合的
+joined/subquery eager loading。普通列查询可直接使用该接口。
+
 ``qs[0]`` 立即查询并返回字典，越界抛出 IndexError；``qs[0:10]`` 返回查询集。
 负索引和负边界切片不受支持。带非 1 步长的切片立即加载当前查询结果并返回列表。
 分页应指定稳定排序，如 ``order_by('id')``。

@@ -179,6 +179,49 @@ class JSONField(djfields.Field):
         val = self.value_from_object(obj)
         return json.dumps(val, indent=2, cls=JSONEncoder)
 
+
+try:
+    from django.db.models import JSONField as DjangoJSONField
+except ImportError:  # Django < 3.1
+    class AutoJSONField(JSONField):
+        pass
+else:
+    class AutoJSONField(DjangoJSONField):
+        """Use Django JSON support where available, otherwise store JSON text."""
+
+        def __init__(self, *args, **kwargs):
+            kwargs.setdefault('encoder', JSONEncoder)
+            super().__init__(*args, **kwargs)
+
+        def _check_supported(self, databases):
+            # A connection without JSON support uses the text fallback.
+            return []
+
+        def db_type(self, connection):
+            if connection.features.supports_json_field:
+                return super().db_type(connection)
+            return djfields.TextField().db_type(connection)
+
+        def db_check(self, connection):
+            if connection.features.supports_json_field:
+                return super().db_check(connection)
+            return None
+
+        def get_db_prep_value(self, value, connection, prepared=False):
+            if connection.features.supports_json_field:
+                return super().get_db_prep_value(value, connection, prepared)
+            if hasattr(value, 'as_sql'):
+                return value
+            if not prepared:
+                value = djfields.Field.get_prep_value(self, value)
+            return json.dumps(value, cls=self.encoder)
+
+        def formfield(self, **kwargs):
+            from .formutils import JsonField
+            kwargs.setdefault('form_class', JsonField)
+            return djfields.Field.formfield(self, **kwargs)
+
+
 class SmallJSONField(JSONField):
     def get_internal_type(self):
         return "CharField"
